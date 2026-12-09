@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { isAnnounceWindow } from '@/lib/announceWindow'
 import HomeHub from './HomeHub'
+import { ExtraNoticeTab, ExtraCompetitionTab } from './ExtraViews'
 
 // ===================== TYPES =====================
 type TypeDetail = {
@@ -3124,6 +3125,8 @@ function SkeletonCard() {
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'home' | 'notice' | 'competition' | 'thisweek'>('home')
   const [homeRefresh, setHomeRefresh] = useState(0)
+  // 청약공고·경쟁률 조회·접수현황 조회 탭 안의 유형 (APT / 무순위·재공급 / 오피스텔·도시형)
+  const [category, setCategory] = useState<'apt' | 'rem' | 'ofc'>('apt')
 
   const [items, setItems] = useState<ApartmentItem[]>([])
   // 청약공고 탭 전용 가벼운 state (최근 1페이지 = 1000건만)
@@ -3631,7 +3634,9 @@ export default function Home() {
           <button
             onClick={() => {
               // 새로고침 버튼: 강제 fresh + 백그라운드 모드 (스켈레톤 안 깜빡임)
-              if (activeTab === 'home') {
+              if (activeTab !== 'home' && category !== 'apt') {
+                setHomeRefresh((n) => n + 1)
+              } else if (activeTab === 'home') {
                 fetchNoticeRecent(true, noticeItems.length > 0)
                 setHomeRefresh((n) => n + 1)
               } else if (activeTab === 'notice') {
@@ -3689,6 +3694,23 @@ export default function Home() {
             📅 접수현황 조회
           </button>
         </div>
+        {activeTab !== 'home' && (
+          <div className="max-w-5xl mx-auto px-4 py-2.5 flex gap-2 overflow-x-auto">
+            {([
+              ['apt', 'APT 분양', '#2F6BFF'],
+              ['rem', '무순위·재공급', '#FFC531'],
+              ['ofc', '오피스텔·도시형', '#19D3BE'],
+            ] as Array<['apt' | 'rem' | 'ofc', string, string]>).map(([c, label, color]) => (
+              <button key={c} type="button" onClick={() => setCategory(c)}
+                className="shrink-0 rounded-full px-4 py-1.5 text-xs sm:text-sm font-bold transition-colors"
+                style={category === c
+                  ? { background: color, color: c === 'apt' ? '#FFFFFF' : '#03053E', border: `1px solid ${color}` }
+                  : { background: 'transparent', color: '#C9D3FF', border: '1px solid rgba(201,211,255,0.35)' }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </header>
 
       <div className="max-w-5xl mx-auto px-4 pt-6">
@@ -3696,7 +3718,7 @@ export default function Home() {
           <HomeHub
             aptItems={noticeItems}
             aptLoading={noticeLoading && noticeItems.length === 0}
-            onOpenApt={() => setActiveTab('notice')}
+            onOpenCategory={(c) => { setCategory(c); setActiveTab('notice') }}
             refreshKey={homeRefresh}
           />
         )}
@@ -3710,7 +3732,11 @@ export default function Home() {
           )}
         </div>
 
-        {activeTab === 'notice' && (
+        {activeTab === 'notice' && category !== 'apt' && <ExtraNoticeTab cat={category} refreshKey={homeRefresh} />}
+        {activeTab === 'competition' && category !== 'apt' && <ExtraCompetitionTab cat={category} mode="competition" refreshKey={homeRefresh} />}
+        {activeTab === 'thisweek' && category !== 'apt' && <ExtraCompetitionTab cat={category} mode="thisweek" refreshKey={homeRefresh} />}
+
+        {activeTab === 'notice' && category === 'apt' && (
           <>
             <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 mb-6 space-y-3">
               <div>
@@ -3754,7 +3780,7 @@ export default function Home() {
           </>
         )}
 
-        {activeTab === 'competition' && (
+        {activeTab === 'competition' && category === 'apt' && (
           <>
             <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 mb-6 space-y-4">
               <div className="flex gap-2">
@@ -3890,7 +3916,7 @@ export default function Home() {
         )}
 
         {/* ===== 금주 접수현황 탭 ===== */}
-        {activeTab === 'thisweek' && (
+        {activeTab === 'thisweek' && category === 'apt' && (
           <div className="lg:flex lg:gap-4 lg:items-start">
           <div className="lg:w-72 lg:flex-shrink-0 lg:sticky lg:top-4 lg:order-last mb-4 lg:mb-0">
             <ReportBuilderPanel selection={reportSel} onToggle={toggleReportSel} onClear={clearReportSel} allItems={allNotices} />

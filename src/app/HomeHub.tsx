@@ -114,12 +114,12 @@ const TILES: Array<{ cat: Cat; ghost: string; title: string; sub: string; bg: st
 export default function HomeHub({
   aptItems,
   aptLoading,
-  onOpenApt,
+  onOpenCategory,
   refreshKey,
 }: {
   aptItems: AptLike[]
   aptLoading: boolean
-  onOpenApt: () => void
+  onOpenCategory: (cat: Cat) => void
   refreshKey: number
 }) {
   const [rem, setRem] = useState<ExtraLike[]>([])
@@ -196,11 +196,8 @@ export default function HomeHub({
 
   const weeks = [0, 1, 2].map((w) => Array.from({ length: 7 }, (_, i) => new Date(start.getTime() + (w * 7 + i) * DAY_MS)))
 
-  const openTile = (cat: Cat) => {
-    if (cat === 'apt') { onOpenApt(); return }
-    setShow((p) => ({ ...p, [cat]: true }))
-    scheduleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
+  // 타일 → 청약공고 탭의 해당 유형으로 이동
+  const openTile = (cat: Cat) => onOpenCategory(cat)
 
   const numFont = { fontFamily: "'Barlow Condensed', sans-serif", fontWeight: 500, letterSpacing: '-0.01em', fontVariantNumeric: 'tabular-nums' as const }
 

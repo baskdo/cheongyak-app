@@ -1,5 +1,5 @@
 import { neon } from '@neondatabase/serverless'
-import { fetchAllPagesParallel, getStatus } from '@/lib/notices'
+import { fetchAllPagesParallel, getStatus, COMPETITION_BASE_URL } from '@/lib/notices'
 
 // 오피스텔·도시형 / 무순위·재공급 공고 — 아파트(notices.ts)와 완전히 분리된 저장 구조
 //
@@ -13,6 +13,9 @@ const EP = {
   ofcMdl: 'getUrbtyOfctlLttotPblancMdl',
   remDetail: 'getRemndrLttotPblancDetail',
   remMdl: 'getRemndrLttotPblancMdl',
+  ofcCmpet: 'getUrbtyOfctlLttotPblancCmpet',   // 오피스텔 경쟁률 (거주자우선/기타 2행)
+  remCmpet: 'getRemndrLttotPblancCmpet',       // 무순위 경쟁률
+  cancCmpet: 'getCancResplLttotPblancCmpet',   // 불법행위 재공급(취소후재공급) — 특공 유형별 + 일반
 } as const
 
 // 오피스텔 탭에 넣을 세부구분 (민간임대·생활형숙박시설 제외)
@@ -164,7 +167,7 @@ export async function loadExtraCache(): Promise<ExtraCache> {
   try {
     const sql = await sqlClient()
     if (!sql) return empty
-    const rows = (await sql`SELECT id, items, updated_at FROM extra_cache`) as Array<{ id: string; items: ExtraItem[]; updated_at: string }>
+    const rows = (await sql`SELECT id, items, updated_at FROM extra_cache WHERE id IN ('ofc', 'rem')`) as Array<{ id: string; items: ExtraItem[]; updated_at: string }>
     const out = { ...empty }
     for (const r of rows) {
       if (r.id === 'ofc') out.ofc = r.items
@@ -183,13 +186,13 @@ export async function extraCacheAgeMs(): Promise<number> {
   try {
     const sql = await sqlClient()
     if (!sql) return Infinity
-    const rows = (await sql`SELECT min(updated_at) AS at, count(*)::int AS c FROM extra_cache`) as Array<{ at: string | null; c: number }>
+    const rows = (await sql`SELECT min(updated_at) AS at, count(*)::int AS c FROM extra_cache WHERE id IN ('ofc', 'rem')`) as Array<{ at: string | null; c: number }>
     if (!rows[0]?.at || rows[0].c < 2) return Infinity
     return Date.now() - new Date(rows[0].at).getTime()
   } catch { return Infinity }
 }
 
-async function saveExtra(id: ExtraCategory, items: ExtraItem[]) {
+async function saveExtra(id: string, items: unknown[]) {
   const sql = await sqlClient()
   if (!sql) throw new Error('DATABASE_URL 없음')
   await sql`INSERT INTO extra_cache (id, items, count, updated_at) VALUES (${id}, ${JSON.stringify(items)}::jsonb, ${items.length}, now())
@@ -203,13 +206,23 @@ export async function syncExtraNotices(budgetMs = 25000): Promise<ExtraSyncResul
   const t0 = Date.now()
   const one = async (category: ExtraCategory): Promise<number | string> => {
     const [dEp, mEp] = category === 'ofc' ? [EP.ofcDetail, EP.ofcMdl] : [EP.remDetail, EP.remMdl]
-    const [detail, mdl] = await Promise.all([
+    const cmpetEps = category === 'ofc' ? [EP.ofcCmpet] : [EP.remCmpet, EP.cancCmpet]
+    const [detail, mdl, ...cmpets] = await Promise.all([
       fetchAllPagesParallel<Row>(dEp, 5),
       fetchAllPagesParallel<Row>(mEp, 10),
+      ...cmpetEps.map((ep) => fetchAllPagesParallel<Row>(ep, 10, COMPETITION_BASE_URL)),
     ])
     if (detail.length === 0) return '공고상세 수신 실패 — 기존 캐시 유지'
     const items = buildExtraItems(category, detail, mdl)
     await saveExtra(category, items)
+    // 경쟁률: 저장 범위(최근 400일) 공고만 남겨 저장. 못 받은 엔드포인트는 기존 캐시 유지
+    const ids = new Set(items.map((i) => i.id))
+    await Promise.all(cmpetEps.map(async (ep, i) => {
+      const rows = cmpets[i]
+      if (rows.length === 0) return
+      const kept = rows.filter((r) => ids.has(s(r.PBLANC_NO)))
+      await saveExtra(CMPET_ID[ep], kept)
+    }))
     return items.length
   }
   const work = Promise.all([one('ofc'), one('rem')]).then(([ofc, rem]) =>
@@ -218,4 +231,91 @@ export async function syncExtraNotices(budgetMs = 25000): Promise<ExtraSyncResul
     setTimeout(() => resolve({ ok: false, ms: Date.now() - t0, ofc: '시간 초과', rem: '시간 초과', error: 'timeout' }), budgetMs))
   try { return await Promise.race([work, guard]) }
   catch (e) { return { ok: false, ms: Date.now() - t0, ofc: '-', rem: '-', error: String(e) } }
+}
+
+
+// ===================== 경쟁률 =====================
+const CMPET_ID: Record<string, string> = { [EP.ofcCmpet]: 'ofc_cmpet', [EP.remCmpet]: 'rem_cmpet', [EP.cancCmpet]: 'canc_cmpet' }
+
+export type OfcRateRow = { type: string; suply: number; priorReq: number; priorRate: string; otherReq: number; otherRate: string; totalReq: number }
+export type RemRateRow = { type: string; typeLabel: string; suply: number; req: number; rate: string; tycd: string }
+export type CancCat = { name: string; hshld: number; req: number; rate: string }
+export type CancRateRow = { type: string; typeLabel: string; suply: number; cats: CancCat[] }
+
+export type ExtraCompetitionItem = ExtraItem & {
+  kind: 'ofc' | 'rem' | 'canc' | 'none'   // 어떤 경쟁률 형식인지 (none = 아직 결과 없음)
+  ofcRows?: OfcRateRow[]
+  remRows?: RemRateRow[]
+  cancRows?: CancRateRow[]
+}
+
+const typeNum = (t: string) => parseFloat(t) || 0
+const byType = (a: { type: string }, b: { type: string }) =>
+  typeNum(a.type) - typeNum(b.type) || a.type.localeCompare(b.type)
+
+const CANC_CATS: Array<[string, string]> = [
+  ['NORMAL', '일반'], ['LFE_FRST', '생애최초'], ['NWWDS', '신혼부부'], ['MNYCH', '다자녀'],
+  ['OLD_PARNTS_SUPORT', '노부모'], ['INSTT_RECOMEND', '기관추천'],
+]
+
+/** 유형별 공고 목록에 경쟁률 행을 붙여 돌려준다 (경쟁률이 아직 없는 공고는 kind='none') */
+export async function loadExtraCompetition(category: ExtraCategory): Promise<{ items: ExtraCompetitionItem[]; updatedAt: string | null }> {
+  const cache = await loadExtraCache()
+  const items = applyExtraStatus(category === 'ofc' ? cache.ofc : cache.rem)
+  const ids = category === 'ofc' ? ['ofc_cmpet'] : ['rem_cmpet', 'canc_cmpet']
+  let raw: Array<{ id: string; items: Row[] }> = []
+  try {
+    const sql = await sqlClient()
+    if (sql) raw = (await sql`SELECT id, items FROM extra_cache WHERE id = ANY(${ids})`) as Array<{ id: string; items: Row[] }>
+  } catch (e) { console.error('[extra] cmpet read fail', e) }
+  const rowsOf = (id: string) => raw.find((r) => r.id === id)?.items || []
+
+  const group = (rows: Row[]) => {
+    const m = new Map<string, Row[]>()
+    for (const r of rows) { const no = s(r.PBLANC_NO); if (!no) continue; if (!m.has(no)) m.set(no, []); m.get(no)!.push(r) }
+    return m
+  }
+
+  if (category === 'ofc') {
+    const g = group(rowsOf('ofc_cmpet'))
+    return { updatedAt: cache.updatedAt, items: items.map((it) => {
+      const rows = g.get(it.id)
+      if (!rows?.length) return { ...it, kind: 'none' as const }
+      const byKey = new Map<string, OfcRateRow>()
+      for (const r of rows) {
+        const key = s(r.MODEL_NO) || s(r.HOUSE_TY)
+        const cur = byKey.get(key) || { type: s(r.HOUSE_TY), suply: n(r.SUPLY_HSHLDCO), priorReq: 0, priorRate: '', otherReq: 0, otherRate: '', totalReq: 0 }
+        const prior = s(r.RESIDNT_PRIOR_AT) === 'Y' || s(r.RESIDNT_PRIOR_SENM).includes('거주자')
+        if (prior) { cur.priorReq = n(r.REQ_CNT); cur.priorRate = s(r.CMPET_RATE) }
+        else { cur.otherReq = n(r.REQ_CNT); cur.otherRate = s(r.CMPET_RATE) }
+        cur.suply = Math.max(cur.suply, n(r.SUPLY_HSHLDCO))
+        cur.totalReq = cur.priorReq + cur.otherReq
+        byKey.set(key, cur)
+      }
+      return { ...it, kind: 'ofc' as const, ofcRows: Array.from(byKey.values()).sort(byType) }
+    }) }
+  }
+
+  const gRem = group(rowsOf('rem_cmpet'))
+  const gCanc = group(rowsOf('canc_cmpet'))
+  return { updatedAt: cache.updatedAt, items: items.map((it) => {
+    const canc = gCanc.get(it.id)
+    if (canc?.length) {
+      const cancRows: CancRateRow[] = canc.map((r) => ({
+        type: s(r.HOUSE_TY), typeLabel: aptTypeLabel(s(r.HOUSE_TY)), suply: n(r.SUPLY_HSHLDCO),
+        cats: CANC_CATS.map(([k, name]) => ({ name, hshld: n(r[`${k}_HSHLDCO`]), req: n(r[`${k}_REQ_CNT`]), rate: s(r[`${k}_CMPET_RATE`]) }))
+          .filter((c) => c.hshld > 0 || c.req > 0),
+      })).sort(byType)
+      return { ...it, kind: 'canc' as const, cancRows }
+    }
+    const rem = gRem.get(it.id)
+    if (rem?.length) {
+      const remRows: RemRateRow[] = rem.map((r) => ({
+        type: s(r.HOUSE_TY), typeLabel: aptTypeLabel(s(r.HOUSE_TY)), suply: n(r.SUPLY_HSHLDCO), req: n(r.REQ_CNT),
+        rate: s(r.CMPET_RATE), tycd: s(r.REMNDR_HSHLD_PBLANC_TYCD),
+      })).sort(byType)
+      return { ...it, kind: 'rem' as const, remRows }
+    }
+    return { ...it, kind: 'none' as const }
+  }) }
 }
