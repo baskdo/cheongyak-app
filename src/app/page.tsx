@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { isAnnounceWindow } from '@/lib/announceWindow'
 import HomeHub from './HomeHub'
-import { ExtraNoticeTab, ExtraCompetitionTab } from './ExtraViews'
+import { ExtraNoticeTab, ExtraCompetitionTab, DEFAULT_SUB } from './ExtraViews'
 
 // ===================== TYPES =====================
 type TypeDetail = {
@@ -3127,6 +3127,9 @@ export default function Home() {
   const [homeRefresh, setHomeRefresh] = useState(0)
   // 청약공고·경쟁률 조회·접수현황 조회 탭 안의 유형 (APT / 무순위·재공급 / 오피스텔·도시형)
   const [category, setCategory] = useState<'apt' | 'rem' | 'ofc'>('apt')
+  // 무순위·재공급 / 오피스텔·도시형 안의 세부구분 (탭을 옮겨도 유지)
+  const [extraSub, setExtraSub] = useState<Record<'rem' | 'ofc', string>>(DEFAULT_SUB)
+  const onExtraSub = useCallback((s: string) => setExtraSub((p) => (category === 'apt' ? p : { ...p, [category]: s })), [category])
 
   const [items, setItems] = useState<ApartmentItem[]>([])
   // 청약공고 탭 전용 가벼운 state (최근 1페이지 = 1000건만)
@@ -3732,9 +3735,9 @@ export default function Home() {
           )}
         </div>
 
-        {activeTab === 'notice' && category !== 'apt' && <ExtraNoticeTab cat={category} refreshKey={homeRefresh} />}
-        {activeTab === 'competition' && category !== 'apt' && <ExtraCompetitionTab cat={category} mode="competition" refreshKey={homeRefresh} />}
-        {activeTab === 'thisweek' && category !== 'apt' && <ExtraCompetitionTab cat={category} mode="thisweek" refreshKey={homeRefresh} />}
+        {activeTab === 'notice' && category !== 'apt' && <ExtraNoticeTab cat={category} sub={extraSub[category]} onSub={onExtraSub} refreshKey={homeRefresh} />}
+        {activeTab === 'competition' && category !== 'apt' && <ExtraCompetitionTab cat={category} sub={extraSub[category]} onSub={onExtraSub} mode="competition" refreshKey={homeRefresh} />}
+        {activeTab === 'thisweek' && category !== 'apt' && <ExtraCompetitionTab cat={category} sub={extraSub[category]} onSub={onExtraSub} mode="thisweek" refreshKey={homeRefresh} />}
 
         {activeTab === 'notice' && category === 'apt' && (
           <>

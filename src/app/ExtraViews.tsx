@@ -28,6 +28,34 @@ const STATUS_DOT: Record<string, string> = { '접수예정': 'bg-blue-500', '접
 const CAT_LABEL: Record<ExtraCat, string> = { rem: '무순위·재공급', ofc: '오피스텔·도시형' }
 const CAT_BADGE: Record<ExtraCat, string> = { rem: 'bg-amber-100 text-amber-800', ofc: 'bg-teal-50 text-teal-700' }
 
+// 유형 안의 세부구분 — 한 번에 하나만 선택 (기본: 무순위 / 오피스텔)
+export const SUB_OPTIONS: Record<ExtraCat, Array<{ key: string; label: string }>> = {
+  rem: [{ key: '무순위', label: '무순위' }, { key: '재공급', label: '재공급' }],
+  ofc: [{ key: '오피스텔', label: '오피스텔' }, { key: '도시형생활주택', label: '도시형생활주택' }],
+}
+export const DEFAULT_SUB: Record<ExtraCat, string> = { rem: '무순위', ofc: '오피스텔' }
+// 무순위가 아닌 무순위 API 공고(불법행위 재공급 등)는 모두 '재공급'으로 묶는다
+function matchSub(cat: ExtraCat, sub: string, item: { subType: string }): boolean {
+  if (cat === 'rem') return sub === '무순위' ? item.subType === '무순위' : item.subType !== '무순위'
+  return item.subType === sub
+}
+function subLabel(cat: ExtraCat, sub: string): string {
+  return SUB_OPTIONS[cat].find((o) => o.key === sub)?.label || CAT_LABEL[cat]
+}
+
+function SubSwitch({ cat, sub, onSub }: { cat: ExtraCat; sub: string; onSub: (s: string) => void }) {
+  return (
+    <div className="flex gap-1 p-1 rounded-xl bg-gray-100 w-full sm:w-auto sm:inline-flex" role="group" aria-label="세부구분">
+      {SUB_OPTIONS[cat].map((o) => (
+        <button key={o.key} type="button" onClick={() => onSub(o.key)} aria-pressed={sub === o.key}
+          className={`flex-1 sm:flex-none px-5 py-2 rounded-lg text-sm font-bold transition-colors ${sub === o.key ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 // ----- 공통 유틸 -----
 function formatDate(v: string): string {
   const s = (v || '').replace(/-/g, '')
@@ -231,37 +259,32 @@ function ExtraNoticeCard({ item }: { item: Item }) {
   )
 }
 
-export function ExtraNoticeTab({ cat, refreshKey }: { cat: ExtraCat; refreshKey: number }) {
+export function ExtraNoticeTab({ cat, sub, onSub, refreshKey }: { cat: ExtraCat; sub: string; onSub: (s: string) => void; refreshKey: number }) {
   const { data, loading } = useJson<{ ofc: Item[]; rem: Item[] }>('/api/extra-notices', refreshKey)
   const [region, setRegion] = useState('전체')
   const [status, setStatus] = useState('전체')
-  const [sub, setSub] = useState('전체')
-  useEffect(() => { setSub('전체') }, [cat])
-
-  const all = useMemo(() => (data?.[cat] || []).filter((i) => i.status !== '접수마감'), [data, cat])
-  const subs = useMemo(() => ['전체', ...Array.from(new Set(all.map((i) => i.subType).filter(Boolean)))], [all])
+  const all = useMemo(() => (data?.[cat] || []).filter((i) => i.status !== '접수마감' && matchSub(cat, sub, i)), [data, cat, sub])
   const list = all
     .filter((i) => region === '전체' || i.region === region)
     .filter((i) => status === '전체' || i.status === status)
-    .filter((i) => sub === '전체' || i.subType === sub)
     .sort((a, b) => (a.rceptBgnde || '').localeCompare(b.rceptBgnde || ''))
 
   return (
     <>
       <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 mb-6 space-y-3">
-        {subs.length > 2 && <Chips label="🏷 세부구분" options={subs} value={sub} onChange={setSub} />}
+        <SubSwitch cat={cat} sub={sub} onSub={onSub} />
         <Chips label="📍 지역 필터" options={REGIONS} value={region} onChange={setRegion} />
         <Chips label="📋 진행 상태" options={STATUSES} value={status} onChange={setStatus} />
       </div>
       <p className="text-sm text-blue-100 mb-4">
-        총 <span className="font-bold text-blue-300">{list.length}건</span>의 {CAT_LABEL[cat]} 청약 공고
+        총 <span className="font-bold text-blue-300">{list.length}건</span>의 {subLabel(cat, sub)} 청약 공고
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {loading && !data
           ? Array(6).fill(0).map((_, i) => <Skeleton key={i} />)
           : list.length > 0
             ? list.map((it) => <ExtraNoticeCard key={it.id} item={it} />)
-            : <Empty icon="🔍" text={all.length === 0 && data && (data.ofc?.length || 0) + (data.rem?.length || 0) === 0 ? '데이터를 준비 중입니다. 자동 동기화 후 표시됩니다.' : '해당 조건의 청약 공고가 없습니다.'} />}
+            : <Empty icon="🔍" text={data && (data.ofc?.length || 0) + (data.rem?.length || 0) === 0 ? '데이터를 준비 중입니다. 자동 동기화 후 표시됩니다.' : '해당 조건의 청약 공고가 없습니다.'} />}
       </div>
     </>
   )
@@ -371,6 +394,22 @@ function ExtraCompetitionCard({ item }: { item: CmpetItem }) {
           ))}
         </div>
       )}
+
+      {/* 하단 버튼: 네이버지도 + 청약홈 상세 (APT 경쟁률 카드와 동일) */}
+      <div className="grid grid-cols-2 gap-2 pt-2 mt-auto border-t border-gray-100">
+        <a href={`https://map.naver.com/p/search/${encodeURIComponent(mapQuery(item.address, item.name))}`} target="_blank" rel="noopener noreferrer"
+          className="flex items-center justify-center gap-1.5 bg-white border border-gray-200 rounded-xl py-2 hover:bg-gray-50 transition-colors shadow-sm"
+          title={`네이버 지도 - ${item.name}`}>
+          <img src="/naver-map-logo.png" alt="" className="w-5 h-5 object-contain" />
+          <span className="text-xs font-semibold text-gray-700">네이버지도</span>
+        </a>
+        <a href={item.pdfUrl || 'https://www.applyhome.co.kr'} target="_blank" rel="noopener noreferrer"
+          className="flex items-center justify-center gap-1.5 bg-white border border-gray-200 rounded-xl py-2 hover:bg-gray-50 transition-colors shadow-sm"
+          title="청약홈 상세정보 (공급금액, 공고문 확인)">
+          <img src="/applyhome-logo.png" alt="" className="w-5 h-5 object-contain" />
+          <span className="text-xs font-semibold text-gray-700">청약홈 상세</span>
+        </a>
+      </div>
     </div>
   )
 }
@@ -383,7 +422,7 @@ const PERIODS: Array<{ key: string; label: string; from: () => string }> = [
 ]
 
 /** mode='competition': 경쟁률 조회 / mode='thisweek': 이번 주 접수 단지 + 결과 */
-export function ExtraCompetitionTab({ cat, mode, refreshKey }: { cat: ExtraCat; mode: 'competition' | 'thisweek'; refreshKey: number }) {
+export function ExtraCompetitionTab({ cat, sub, onSub, mode, refreshKey }: { cat: ExtraCat; sub: string; onSub: (s: string) => void; mode: 'competition' | 'thisweek'; refreshKey: number }) {
   const { data, loading } = useJson<{ items: CmpetItem[] }>(`/api/extra-competition?cat=${cat}`, refreshKey)
   const [region, setRegion] = useState('전체')
   const [period, setPeriod] = useState('3m')
@@ -391,7 +430,7 @@ export function ExtraCompetitionTab({ cat, mode, refreshKey }: { cat: ExtraCat; 
   const [keyword, setKeyword] = useState('')
 
   const list = useMemo(() => {
-    const items = data?.items || []
+    const items = (data?.items || []).filter((i) => matchSub(cat, sub, i))
     let base: CmpetItem[]
     if (mode === 'thisweek') {
       const w = thisWeekRange()
@@ -406,13 +445,14 @@ export function ExtraCompetitionTab({ cat, mode, refreshKey }: { cat: ExtraCat; 
       .sort((a, b) => mode === 'thisweek'
         ? (a.rceptBgnde || '').localeCompare(b.rceptBgnde || '')
         : (b.rceptBgnde || '').localeCompare(a.rceptBgnde || ''))
-  }, [data, mode, period, region, keyword])
+  }, [data, cat, sub, mode, period, region, keyword])
 
   const week = thisWeekRange()
 
   return (
     <>
       <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 mb-6 space-y-3">
+        <SubSwitch cat={cat} sub={sub} onSub={onSub} />
         {mode === 'competition' && (
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); setKeyword(input.trim()) }}>
             <label htmlFor={`kw-${cat}`} className="sr-only">단지명 검색</label>
@@ -429,8 +469,8 @@ export function ExtraCompetitionTab({ cat, mode, refreshKey }: { cat: ExtraCat; 
       </div>
       <p className="text-sm text-blue-100 mb-4">
         {mode === 'thisweek'
-          ? <>이번 주({formatDate(week.from)} ~ {formatDate(week.to)}) {CAT_LABEL[cat]} 접수 <span className="font-bold text-blue-300">{list.length}건</span></>
-          : <>{CAT_LABEL[cat]} 경쟁률 <span className="font-bold text-blue-300">{list.length}건</span></>}
+          ? <>이번 주({formatDate(week.from)} ~ {formatDate(week.to)}) {subLabel(cat, sub)} 접수 <span className="font-bold text-blue-300">{list.length}건</span></>
+          : <>{subLabel(cat, sub)} 경쟁률 <span className="font-bold text-blue-300">{list.length}건</span></>}
       </p>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {loading && !data
