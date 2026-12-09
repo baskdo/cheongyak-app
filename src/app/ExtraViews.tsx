@@ -124,6 +124,7 @@ function useJson<T>(url: string, refreshKey: number): { data: T | null; loading:
     let alive = true
     const hit = memo[url]
     if (hit && Date.now() - hit.at < 5 * 60_000 && refreshKey === 0) { setData(hit.data as T); setLoading(false); return }
+    if (!hit) setData(null)   // 다른 기간·유형으로 바뀌면 이전 목록 대신 로딩 표시
     setLoading(!hit)
     fetch(url, { cache: 'no-store' })
       .then((r) => r.json())
@@ -290,13 +291,48 @@ export function ExtraNoticeTab({ cat, sub, onSub, refreshKey }: { cat: ExtraCat;
   )
 }
 
+// ===================== 엑셀 다운로드 (/api/extra-excel) =====================
+async function downloadExcel(cat: ExtraCat, ids: string[], label: string, filter: string) {
+  const res = await fetch('/api/extra-excel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cat, ids, label, filter }),
+  })
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}))
+    throw new Error((j as { error?: string }).error || `서버 응답 실패: ${res.status}`)
+  }
+  let filename = `${label}_경쟁률.xlsx`
+  const m = (res.headers.get('Content-Disposition') || '').match(/filename\*=UTF-8''([^;]+)/)
+  if (m) { try { filename = decodeURIComponent(m[1]) } catch { /* 기본값 */ } }
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+function useDownloader() {
+  const [busy, setBusy] = useState<string | null>(null)
+  const run = async (key: string, fn: () => Promise<void>) => {
+    if (busy) return
+    setBusy(key)
+    try { await fn() } catch (e) { alert(`엑셀 생성에 실패했습니다.\n${(e as Error).message}`) } finally { setBusy(null) }
+  }
+  return { busy, run }
+}
+
 // ===================== 경쟁률 카드 =====================
 function RateCell({ raw, suply, req }: { raw: string; suply?: number; req?: number }) {
   const r = rateLabel(raw, suply, req)
   return <span className={`font-bold ${r.deficit ? 'text-red-500' : 'text-blue-700'}`}>{r.text}</span>
 }
 
-function ExtraCompetitionCard({ item }: { item: CmpetItem }) {
+function ExtraCompetitionCard({ item, cat, label }: { item: CmpetItem; cat: ExtraCat; label: string }) {
+  const { busy, run } = useDownloader()
   const th = 'px-2 py-1.5 text-[11px] font-semibold text-gray-500 text-center whitespace-nowrap'
   const td = 'px-2 py-1.5 text-xs text-center whitespace-nowrap'
   return (
@@ -395,8 +431,8 @@ function ExtraCompetitionCard({ item }: { item: CmpetItem }) {
         </div>
       )}
 
-      {/* 하단 버튼: 네이버지도 + 청약홈 상세 (APT 경쟁률 카드와 동일) */}
-      <div className="grid grid-cols-2 gap-2 pt-2 mt-auto border-t border-gray-100">
+      {/* 하단 버튼: 네이버지도 + 청약홈 상세 (APT 경쟁률 카드와 동일) + 단지별 보고서 엑셀 */}
+      <div className="grid grid-cols-3 gap-2 pt-2 mt-auto border-t border-gray-100">
         <a href={`https://map.naver.com/p/search/${encodeURIComponent(mapQuery(item.address, item.name))}`} target="_blank" rel="noopener noreferrer"
           className="flex items-center justify-center gap-1.5 bg-white border border-gray-200 rounded-xl py-2 hover:bg-gray-50 transition-colors shadow-sm"
           title={`네이버 지도 - ${item.name}`}>
@@ -409,23 +445,38 @@ function ExtraCompetitionCard({ item }: { item: CmpetItem }) {
           <img src="/applyhome-logo.png" alt="" className="w-5 h-5 object-contain" />
           <span className="text-xs font-semibold text-gray-700">청약홈 상세</span>
         </a>
+        <button type="button" disabled={item.kind === 'none' || !!busy}
+          onClick={() => run('one', () => downloadExcel(cat, [item.id], label, ''))}
+          className="flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-semibold bg-green-600 text-white hover:bg-green-700 transition-colors disabled:bg-gray-200 disabled:text-gray-400"
+          title={item.kind === 'none' ? '경쟁률 발표 후 다운로드할 수 있습니다' : '보고서 양식 엑셀 다운로드'}>
+          {busy ? '⏳ 생성 중' : '📊 보고서 엑셀'}
+        </button>
       </div>
     </div>
   )
 }
 
-const PERIODS: Array<{ key: string; label: string; from: () => string }> = [
-  { key: '1m', label: '최근 1개월', from: () => monthsAgo(1) },
-  { key: '3m', label: '최근 3개월', from: () => monthsAgo(3) },
-  { key: '6m', label: '최근 6개월', from: () => monthsAgo(6) },
-  { key: 'all', label: '전체(1년)', from: () => '0000-00-00' },
-]
+// 기간 버튼 — APT 경쟁률 조회와 같은 구성: 최근 1·3개월 + 올해부터 2021년까지 연도별
+const FIRST_YEAR = 2021
+function periodList(): Array<{ key: string; label: string; from: string; to: string }> {
+  const thisYear = +kstToday().slice(0, 4)
+  const years = Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i)
+  return [
+    { key: '1m', label: '최근 1개월', from: monthsAgo(1), to: '9999-12-31' },
+    { key: '3m', label: '최근 3개월', from: monthsAgo(3), to: '9999-12-31' },
+    ...years.map((y) => ({ key: String(y), label: `${y}년`, from: `${y}-01-01`, to: `${y}-12-31` })),
+  ]
+}
 
 /** mode='competition': 경쟁률 조회 / mode='thisweek': 이번 주 접수 단지 + 결과 */
 export function ExtraCompetitionTab({ cat, sub, onSub, mode, refreshKey }: { cat: ExtraCat; sub: string; onSub: (s: string) => void; mode: 'competition' | 'thisweek'; refreshKey: number }) {
-  const { data, loading } = useJson<{ items: CmpetItem[] }>(`/api/extra-competition?cat=${cat}`, refreshKey)
   const [region, setRegion] = useState('전체')
-  const [period, setPeriod] = useState('3m')
+  const [period, setPeriod] = useState('1m')
+  const periods = useMemo(() => periodList(), [])
+  const range = mode === 'thisweek'
+    ? { from: monthsAgo(2), to: '9999-12-31' }           // 이번 주 접수 단지만 쓰므로 최근 2개월만 받는다
+    : periods.find((p) => p.key === period) || periods[0]
+  const { data, loading } = useJson<{ items: CmpetItem[] }>(`/api/extra-competition?cat=${cat}&from=${range.from}&to=${range.to}`, refreshKey)
   const [input, setInput] = useState('')
   const [keyword, setKeyword] = useState('')
 
@@ -436,8 +487,7 @@ export function ExtraCompetitionTab({ cat, sub, onSub, mode, refreshKey }: { cat
       const w = thisWeekRange()
       base = items.filter((i) => i.rceptBgnde && i.rceptBgnde <= w.to && (i.rceptEndde || i.rceptBgnde) >= w.from)
     } else {
-      const from = PERIODS.find((p) => p.key === period)!.from()
-      base = items.filter((i) => i.kind !== 'none' && (i.rceptBgnde || i.pblancDe || '') >= from)
+      base = items.filter((i) => i.kind !== 'none')   // 기간은 서버에서 이미 잘라서 온다
     }
     return base
       .filter((i) => region === '전체' || i.region === region)
@@ -445,9 +495,13 @@ export function ExtraCompetitionTab({ cat, sub, onSub, mode, refreshKey }: { cat
       .sort((a, b) => mode === 'thisweek'
         ? (a.rceptBgnde || '').localeCompare(b.rceptBgnde || '')
         : (b.rceptBgnde || '').localeCompare(a.rceptBgnde || ''))
-  }, [data, cat, sub, mode, period, region, keyword])
+  }, [data, cat, sub, mode, region, keyword])
 
   const week = thisWeekRange()
+  const { busy, run } = useDownloader()
+  const withRate = list.filter((i) => i.kind !== 'none')
+  const label = subLabel(cat, sub)
+  const filterText = (mode === 'thisweek' ? '이번주' : (periods.find((p) => p.key === period) || periods[0]).label) + (region !== '전체' ? `_${region}` : '')
 
   return (
     <>
@@ -462,21 +516,29 @@ export function ExtraCompetitionTab({ cat, sub, onSub, mode, refreshKey }: { cat
           </form>
         )}
         {mode === 'competition' && (
-          <Chips label="📅 접수 기간" options={PERIODS.map((p) => p.label)} value={PERIODS.find((p) => p.key === period)!.label}
-            onChange={(l) => setPeriod(PERIODS.find((p) => p.label === l)!.key)} />
+          <Chips label="📅 접수 기간" options={periods.map((p) => p.label)} value={(periods.find((p) => p.key === period) || periods[0]).label}
+            onChange={(l) => setPeriod((periods.find((p) => p.label === l) || periods[0]).key)} />
         )}
         <Chips label="📍 지역 필터" options={REGIONS} value={region} onChange={setRegion} />
       </div>
-      <p className="text-sm text-blue-100 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+      <p className="text-sm text-blue-100">
         {mode === 'thisweek'
           ? <>이번 주({formatDate(week.from)} ~ {formatDate(week.to)}) {subLabel(cat, sub)} 접수 <span className="font-bold text-blue-300">{list.length}건</span></>
           : <>{subLabel(cat, sub)} 경쟁률 <span className="font-bold text-blue-300">{list.length}건</span></>}
       </p>
+        <button type="button" disabled={withRate.length === 0 || !!busy}
+          onClick={() => run('all', () => downloadExcel(cat, withRate.map((i) => i.id), label, filterText))}
+          className="text-sm font-semibold px-4 py-2 rounded-xl bg-green-600 text-white hover:bg-green-700 transition-colors disabled:bg-gray-500 disabled:text-gray-300"
+          title={withRate.length === 0 ? '다운로드할 경쟁률이 없습니다' : `경쟁률 발표 ${withRate.length}건을 엑셀로 일괄 다운로드`}>
+          {busy ? '⏳ 생성 중...' : `📊 엑셀 다운로드${withRate.length ? ` (${withRate.length})` : ''}`}
+        </button>
+      </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {loading && !data
           ? Array(4).fill(0).map((_, i) => <Skeleton key={i} />)
           : list.length > 0
-            ? list.map((it) => <ExtraCompetitionCard key={it.id} item={it} />)
+            ? list.map((it) => <ExtraCompetitionCard key={it.id} item={it} cat={cat} label={label} />)
             : <Empty icon="📊" text={mode === 'thisweek' ? '이번 주 접수 단지가 없습니다.' : '검색 결과가 없습니다.'} />}
       </div>
     </>
