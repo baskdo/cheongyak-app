@@ -13,6 +13,11 @@ export default function RootLayout({
 }) {
   return (
     <html lang="ko">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800;900&family=Rajdhani:wght@600;700&family=Barlow+Condensed:wght@500&family=Space+Grotesk:wght@700&display=swap" />
+      </head>
       <body>{children}</body>
     </html>
   )

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { syncNotices, noticeCacheMeta } from '@/lib/notices'
+import { syncExtraNotices, extraCacheAgeMs } from '@/lib/extraNotices'
 
 // 공고 목록 동기화 — 공공데이터 → Neon(notices_raw → notices_cache)
 //   GET /api/sync-notices?key=CRON_SECRET        (cron-job.org: 06~23시 10~30분 간격, www 주소로)
@@ -21,7 +22,11 @@ export async function GET(request: Request) {
   console.log('[sync-notices] request start')
   // 60초 함수 안에서 40초 예산 → 한 번에 전체 페이지(≈18) 수신 + 조립까지 보통 끝남
   const r = await syncNotices(40000)
+  // 오피스텔·무순위: 아파트 동기화 뒤 시간이 남고(60초 함수 중 25초 이상), 캐시가 25분 넘었을 때만 이어서 갱신
+  let extra: Awaited<ReturnType<typeof syncExtraNotices>> | null = null
+  const left = 55000 - (Date.now() - t0)
+  if (left > 25000 && (await extraCacheAgeMs()) > 25 * 60_000) extra = await syncExtraNotices(Math.min(left - 5000, 30000))
   const cache = await noticeCacheMeta()
   console.log('[sync-notices] respond', Date.now() - t0, 'ms', JSON.stringify({ ok: r.ok, fetched: r.fetched, pending: r.pending, error: r.error }))
-  return NextResponse.json({ ...r, cacheCount: cache?.count ?? null, updatedAt: cache?.updatedAt || null }, { status: r.ok ? 200 : 500 })
+  return NextResponse.json({ ...r, cacheCount: cache?.count ?? null, updatedAt: cache?.updatedAt || null, extra }, { status: r.ok ? 200 : 500 })
 }

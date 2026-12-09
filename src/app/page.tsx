@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { isAnnounceWindow } from '@/lib/announceWindow'
+import HomeHub from './HomeHub'
 
 // ===================== TYPES =====================
 type TypeDetail = {
@@ -3121,7 +3122,8 @@ function SkeletonCard() {
 
 // ===================== 메인 =====================
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<'notice' | 'competition' | 'thisweek'>('notice')
+  const [activeTab, setActiveTab] = useState<'home' | 'notice' | 'competition' | 'thisweek'>('home')
+  const [homeRefresh, setHomeRefresh] = useState(0)
 
   const [items, setItems] = useState<ApartmentItem[]>([])
   // 청약공고 탭 전용 가벼운 state (최근 1페이지 = 1000건만)
@@ -3629,7 +3631,10 @@ export default function Home() {
           <button
             onClick={() => {
               // 새로고침 버튼: 강제 fresh + 백그라운드 모드 (스켈레톤 안 깜빡임)
-              if (activeTab === 'notice') {
+              if (activeTab === 'home') {
+                fetchNoticeRecent(true, noticeItems.length > 0)
+                setHomeRefresh((n) => n + 1)
+              } else if (activeTab === 'notice') {
                 fetchNoticeRecent(true, noticeItems.length > 0)
               } else if (activeTab === 'competition') {
                 fetchCompetition(keyword, cmpetRegion, yearMonthFrom, yearMonthTo, cmpetItems.length > 0)
@@ -3660,6 +3665,12 @@ export default function Home() {
 
         <div className="max-w-5xl mx-auto px-4 flex gap-0 border-t border-gray-100">
           <button
+            onClick={() => setActiveTab('home')}
+            className={`flex-1 sm:flex-none px-2 sm:px-6 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'home' ? 'border-blue-400 text-blue-300' : 'border-transparent text-gray-400 hover:text-white'}`}
+          >
+            🏠 홈
+          </button>
+          <button
             onClick={() => setActiveTab('notice')}
             className={`flex-1 sm:flex-none px-2 sm:px-6 py-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'notice' ? 'border-blue-400 text-blue-300' : 'border-transparent text-gray-400 hover:text-white'}`}
           >
@@ -3681,7 +3692,16 @@ export default function Home() {
       </header>
 
       <div className="max-w-5xl mx-auto px-4 pt-6">
-        <div className="text-center mb-6">
+        {activeTab === 'home' && (
+          <HomeHub
+            aptItems={noticeItems}
+            aptLoading={noticeLoading && noticeItems.length === 0}
+            onOpenApt={() => setActiveTab('notice')}
+            refreshKey={homeRefresh}
+          />
+        )}
+
+        <div className={`text-center mb-6 ${activeTab === 'home' ? 'hidden' : ''}`}>
           <p className="text-blue-100 text-sm">복잡한 아파트 청약 공고, 요약된 정보로 쉽고 빠르게 확인하세요.</p>
           {isDummy && activeTab === 'notice' && (
             <div className="mt-2 inline-block bg-amber-50 border border-amber-200 text-amber-700 text-xs px-3 py-1.5 rounded-full">
