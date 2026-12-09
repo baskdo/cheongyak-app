@@ -3716,7 +3716,8 @@ export default function Home() {
         )}
       </header>
 
-      <div className="max-w-5xl mx-auto px-4 pt-6">
+      {/* 홈은 청약 스케줄 달력 폭 확보를 위해 1,280px, 나머지 탭은 기존 폭 */}
+      <div className={`${activeTab === 'home' ? 'max-w-7xl' : 'max-w-5xl'} mx-auto px-4 pt-6`}>
         {activeTab === 'home' && (
           <HomeHub
             aptItems={noticeItems}

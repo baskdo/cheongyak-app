@@ -50,6 +50,18 @@ const MARK_STYLE: Record<Mark, { bg: string; fg: string; label: string }> = {
 }
 const MARK_ORDER: Record<Mark, number> = { '특': 0, '1': 1, '무': 2, '오': 3 }
 
+// 달력 칸 폭: 평일 1 : 주말 0.55 (주말엔 청약 일정이 거의 없다)
+const CAL_COLS = 'minmax(0, 0.55fr) repeat(5, minmax(0, 1fr)) minmax(0, 0.55fr)'
+// 하루에 보여줄 최대 건수 — 넘치면 '+N건 더보기'
+const DAY_LIMIT = 8
+
+// 단지명 → 본 이름 + 괄호 꼬리 ("고양 대시양 2블록 (공공분양)" → ["고양 대시양 2블록", "공공분양"])
+function splitName(name: string): { main: string; tail: string } {
+  const tails: string[] = []
+  const main = name.replace(/\s*[(（]([^)）]*)[)）]/g, (_, t: string) => { if (t.trim()) tails.push(t.trim()); return ' ' }).replace(/\s+/g, ' ').trim()
+  return { main: main || name, tail: tails.join(' · ') }
+}
+
 // KST 기준 '오늘' (UTC 자정 Date 로 표현 — getUTC* 로만 읽는다)
 function kstToday(): Date {
   const k = new Date(Date.now() + 9 * 3600_000)
@@ -126,6 +138,7 @@ export default function HomeHub({
   const [ofc, setOfc] = useState<ExtraLike[]>([])
   const [extraLoaded, setExtraLoaded] = useState(false)
   const [show, setShow] = useState<Record<Cat, boolean>>({ apt: true, rem: false, ofc: false })
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const scheduleRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -289,24 +302,26 @@ export default function HomeHub({
 
         <div className="overflow-x-auto pb-2">
           <div style={{ minWidth: 900 }}>
-            <div className="grid grid-cols-7 gap-2 mb-2">
+            <div className="grid gap-1.5 mb-1.5" style={{ gridTemplateColumns: CAL_COLS }}>
               {WEEKDAYS.map((w, i) => (
-                <div key={w} className="px-3 py-2 text-[13px] font-bold" style={{ color: i === 0 ? '#FF8A99' : i === 6 ? '#8FB0FF' : '#8E9BD6' }}>{w}</div>
+                <div key={w} className="px-2 py-1.5 text-[13px] font-bold" style={{ color: i === 0 ? '#FF8A99' : i === 6 ? '#8FB0FF' : '#8E9BD6' }}>{w}</div>
               ))}
             </div>
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1.5">
               {weeks.map((days, wi) => (
-                <div key={wi} className="grid grid-cols-7 gap-2">
+                <div key={wi} className="grid gap-1.5" style={{ gridTemplateColumns: CAL_COLS }}>
                   {days.map((d) => {
                     const key = ymd(d)
                     const isToday = key === todayStr
                     const past = d.getTime() < today.getTime()
                     const list = events.get(key) || []
                     const dow = d.getUTCDay()
+                    const open = !!expanded[key]
+                    const shown = open ? list : list.slice(0, DAY_LIMIT)
                     return (
-                      <div key={key} className="flex flex-col gap-1.5 rounded-xl p-2.5"
+                      <div key={key} className="flex flex-col gap-1 rounded-xl p-2 min-w-0"
                         style={{
-                          minHeight: 112,
+                          minHeight: 96,
                           background: isToday ? 'rgba(255,197,49,0.10)' : 'rgba(255,255,255,0.04)',
                           border: isToday ? '2px solid #FFC531' : '1px solid rgba(158,194,255,0.16)',
                           opacity: past ? 0.45 : 1,
@@ -317,14 +332,27 @@ export default function HomeHub({
                           </span>
                           {isToday && <span className="rounded-md text-[11px] font-black px-1.5 py-0.5" style={{ background: '#FFC531', color: '#03053E' }}>오늘</span>}
                         </div>
-                        {list.map((ev) => (
-                          <a key={ev.key} href={ev.url} target="_blank" rel="noopener noreferrer"
-                            className="flex items-start gap-[7px] rounded-lg bg-white px-2 py-[7px] text-[13px] font-medium leading-[1.35] hover:-translate-y-0.5 transition-transform"
-                            style={{ color: '#03053E', letterSpacing: '-0.01em', wordBreak: 'keep-all' }}>
-                            <span className="inline-flex flex-none items-center justify-center rounded-full" style={{ width: 19, height: 19, fontSize: 11, fontWeight: 800, lineHeight: 1, background: MARK_STYLE[ev.mark].bg, color: MARK_STYLE[ev.mark].fg }}>{ev.mark}</span>
-                            <span>{ev.name}</span>
-                          </a>
-                        ))}
+                        {shown.map((ev) => {
+                          const nm = splitName(ev.name)
+                          return (
+                            <a key={ev.key} href={ev.url} target="_blank" rel="noopener noreferrer" title={ev.name}
+                              className="flex items-start gap-1.5 rounded-md bg-white px-1.5 py-1 text-[12px] font-medium hover:-translate-y-0.5 transition-transform min-w-0"
+                              style={{ color: '#03053E', letterSpacing: '-0.02em', lineHeight: 1.3 }}>
+                              <span className="inline-flex flex-none items-center justify-center rounded-full mt-px" style={{ width: 16, height: 16, fontSize: 10, fontWeight: 800, lineHeight: 1, background: MARK_STYLE[ev.mark].bg, color: MARK_STYLE[ev.mark].fg }}>{ev.mark}</span>
+                              <span className="min-w-0" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                                {nm.main}
+                                {nm.tail && <span className="text-[10.5px] text-gray-400 font-normal"> {nm.tail}</span>}
+                              </span>
+                            </a>
+                          )
+                        })}
+                        {list.length > DAY_LIMIT && (
+                          <button type="button" onClick={() => setExpanded((p) => ({ ...p, [key]: !open }))}
+                            className="rounded-md py-1 text-[11px] font-bold transition-colors"
+                            style={{ background: 'rgba(255,255,255,0.10)', color: '#C9D8FF' }}>
+                            {open ? '접기' : `+${list.length - DAY_LIMIT}건 더보기`}
+                          </button>
+                        )}
                       </div>
                     )
                   })}
