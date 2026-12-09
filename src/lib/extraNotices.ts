@@ -1,5 +1,5 @@
 import { neon } from '@neondatabase/serverless'
-import { fetchAllPagesParallel, getStatus, COMPETITION_BASE_URL } from '@/lib/notices'
+import { fetchAllPagesParallel, getStatus, COMPETITION_BASE_URL, loadNoticeCache } from '@/lib/notices'
 
 // 오피스텔·도시형 / 무순위·재공급 공고 — 아파트(notices.ts)와 완전히 분리된 저장 구조
 //
@@ -74,7 +74,22 @@ function aptTypeLabel(ty: string): string {
   return m ? `${parseInt(m[1], 10)}${m[2].toUpperCase()}` : ty
 }
 
-function detailsByNo(rows: Row[], category: ExtraCategory): Map<string, ExtraTypeDetail[]> {
+// 단지명 비교용: 공백·괄호 표기 차이를 없앤다
+const normName = (v: string) => v.replace(/\s+/g, '').replace(/[()（）]/g, '').toLowerCase()
+
+/** APT 공고 캐시에서 (단지명 → 주택형 → 공급면적) 색인. 무순위 API가 SUPLY_AR 를 비워 줄 때 원 분양공고 값으로 채운다 */
+export async function aptAreaIndex(): Promise<Map<string, Map<string, number>>> {
+  const idx = new Map<string, Map<string, number>>()
+  const cache = await loadNoticeCache()
+  for (const it of cache?.items || []) {
+    const m = new Map<string, number>()
+    for (const d of it.typeDetails || []) if (d.supplyArea > 0) { m.set(d.type.trim(), d.supplyArea); m.set(d.typeLabel, d.supplyArea) }
+    if (m.size) idx.set(normName(it.name), m)
+  }
+  return idx
+}
+
+function detailsByNo(rows: Row[], category: ExtraCategory, nameOf: Map<string, string> = new Map(), aptAreas?: Map<string, Map<string, number>>): Map<string, ExtraTypeDetail[]> {
   const map = new Map<string, ExtraTypeDetail[]>()
   for (const r of rows) {
     const no = s(r.PBLANC_NO)
@@ -88,7 +103,12 @@ function detailsByNo(rows: Row[], category: ExtraCategory): Map<string, ExtraTyp
         pyeongPrice: pyeong > 0 ? Math.round(amount / pyeong) : 0, suplyHshldco: n(r.SUPLY_HSHLDCO) }
     } else {
       const ty = s(r.HOUSE_TY)
-      const area = n(r.SUPLY_AR)
+      let area = n(r.SUPLY_AR)
+      // 무순위 API에 공급면적이 비어 있으면(예: 공공주택지구 일부 단지) 같은 단지의 APT 분양공고 공급면적으로 보완
+      if (area <= 0 && aptAreas) {
+        const byType = aptAreas.get(normName(nameOf.get(no) || ''))
+        area = byType?.get(ty) || byType?.get(aptTypeLabel(ty)) || 0
+      }
       const pyeong = Math.round(area * 0.3025 * 100) / 100
       const amount = n(r.LTTOT_TOP_AMOUNT)
       d = { type: ty, typeLabel: aptTypeLabel(ty), area, areaKind: '공급', pyeong, topAmount: amount,
@@ -101,8 +121,9 @@ function detailsByNo(rows: Row[], category: ExtraCategory): Map<string, ExtraTyp
   return map
 }
 
-export function buildExtraItems(category: ExtraCategory, detail: Row[], mdl: Row[]): ExtraItem[] {
-  const types = detailsByNo(mdl, category)
+export function buildExtraItems(category: ExtraCategory, detail: Row[], mdl: Row[], aptAreas?: Map<string, Map<string, number>>): ExtraItem[] {
+  const nameOf = new Map(detail.map((r) => [s(r.PBLANC_NO), s(r.HOUSE_NM)] as [string, string]))
+  const types = detailsByNo(mdl, category, nameOf, aptAreas)
   const cutoff = new Date(Date.now() - KEEP_DAYS * 86400_000).toISOString().slice(0, 10)
   const out: ExtraItem[] = []
   for (const r of detail) {
@@ -213,7 +234,8 @@ export async function syncExtraNotices(budgetMs = 25000): Promise<ExtraSyncResul
       ...cmpetEps.map((ep) => fetchAllPagesParallel<Row>(ep, 10, COMPETITION_BASE_URL)),
     ])
     if (detail.length === 0) return '공고상세 수신 실패 — 기존 캐시 유지'
-    const items = buildExtraItems(category, detail, mdl)
+    const aptAreas = category === 'rem' ? await aptAreaIndex().catch(() => undefined) : undefined
+    const items = buildExtraItems(category, detail, mdl, aptAreas)
     await saveExtra(category, items)
     // 경쟁률: 저장 범위(최근 400일) 공고만 남겨 저장. 못 받은 엔드포인트는 기존 캐시 유지
     const ids = new Set(items.map((i) => i.id))

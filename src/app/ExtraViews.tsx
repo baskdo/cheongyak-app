@@ -230,7 +230,7 @@ function ExtraNoticeCard({ item }: { item: Item }) {
               {[...item.typeDetails].sort(typeSort).map((d, i) => (
                 <div key={i} className="flex items-center justify-between gap-1 text-xs">
                   <span className="font-semibold text-blue-600 shrink-0">{d.typeLabel}{isOfc ? '' : '㎡'}</span>
-                  <span className="text-gray-600 shrink-0">{isOfc ? `${d.area.toFixed(2)}㎡ · ${d.pyeong.toFixed(2)}평` : `${d.pyeong.toFixed(2)}평형`}</span>
+                  <span className="text-gray-600 shrink-0">{d.area <= 0 ? '면적 미제공' : isOfc ? `${d.area.toFixed(2)}㎡ · ${d.pyeong.toFixed(2)}평` : `${d.pyeong.toFixed(2)}평형`}</span>
                   <span className="text-orange-600 font-semibold shrink-0">{isOfc ? '' : '최고가 '}{formatPrice(d.topAmount)}</span>
                   {d.pyeongPrice > 0 && <span className="text-gray-500 shrink-0">({d.pyeongPrice.toLocaleString()}만/평)</span>}
                 </div>
